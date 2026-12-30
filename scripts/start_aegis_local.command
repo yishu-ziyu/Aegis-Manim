@@ -63,7 +63,7 @@ echo "Starting local render backend on http://127.0.0.1:${RENDER_PORT} ..."
 RENDER_PID=$!
 
 echo "Starting local Aegis Web on ${WEB_URL} ..."
-"$VENV_DIR/bin/python" core/web_app.py --host "$WEB_HOST" --port "$WEB_PORT" &
+"$VENV_DIR/bin/python" core/web_app.py --local-launch --host "$WEB_HOST" --port "$WEB_PORT" &
 WEB_PID=$!
 
 echo "Waiting for local services..."
