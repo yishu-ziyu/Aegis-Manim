@@ -151,8 +151,10 @@ INSTANT_SVG_CONTENT_TYPES = {
 }
 
 
-def access_script(local: bool) -> str:
+def access_script(local: bool, public: bool) -> str:
     # Never serialize a server secret. A remote user supplies authorization for this page only.
+    if public:
+        return '<script>window.aegisHeaders = async () => ({});</script>'
     if local:
         return '<script>window.aegisHeaders = async () => ({"X-Aegis-Local":"1"});</script>'
     return """<script>
@@ -177,7 +179,7 @@ def access_script(local: bool) -> str:
     </script>"""
 
 
-def load_instant_svg_asset(rel: str, *, local: bool = False) -> tuple[bytes, str] | None:
+def load_instant_svg_asset(rel: str, *, local: bool = False, public: bool = False) -> tuple[bytes, str] | None:
     """Serve the SVG client without embedding service credentials."""
     base_dir = (Path(__file__).resolve().parents[1] / "apps" / "instant-svg").resolve()
     target = (base_dir / (rel or "index.html")).resolve()
@@ -186,7 +188,7 @@ def load_instant_svg_asset(rel: str, *, local: bool = False) -> tuple[bytes, str
     content_type = INSTANT_SVG_CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
     if target.suffix.lower() == ".html":
         body = target.read_text(encoding="utf-8")
-        inject = access_script(local) + "<script>window.AEGIS_SVG_PROXY = true;</script></head>"
+        inject = access_script(local, public) + "<script>window.AEGIS_SVG_PROXY = true;</script></head>"
         body = body.replace("</head>", inject, 1)
         return body.encode("utf-8"), content_type
     return target.read_bytes(), content_type
@@ -1088,7 +1090,7 @@ def run_generate_job(job_id: str, payload: dict[str, Any]) -> None:
             return
 
 
-def make_index_html(*, local: bool = False) -> str:
+def make_index_html(*, local: bool = False, public: bool = False) -> str:
     provider_config = provider_presets_for_ui()
     local_trial = build_local_trial_config()
     if local_trial:
@@ -2894,7 +2896,7 @@ def make_index_html(*, local: bool = False) -> str:
         const imageData = await fileToDataUrl(file);
         const response = await fetch("/api/vision/analyze", {{
           method: "POST",
-          headers: {{ "Content-Type": "application/json" }},
+          headers: {{ "Content-Type": "application/json", ...await window.aegisHeaders() }},
           body: JSON.stringify({{
             imageData,
             mimeType: file.type,
@@ -3389,7 +3391,7 @@ def make_index_html(*, local: bool = False) -> str:
       try {{
         renderResponse = await fetch("/api/render", {{
           method: "POST",
-          headers: {{ "Content-Type": "application/json" }},
+          headers: {{ "Content-Type": "application/json", ...await window.aegisHeaders() }},
           body: JSON.stringify({{ code, sceneName, renderMode: "auto" }})
         }});
         renderData = await renderResponse.json();
@@ -4185,7 +4187,7 @@ def make_index_html(*, local: bool = False) -> str:
             "await waitForJob(data.statusUrl, payload);",
             'applyGenerateResult(data, payload, data.requestId || "-");',
         )
-    return html.replace("</head>", access_script(local) + "</head>", 1)
+    return html.replace("</head>", access_script(local, public) + "</head>", 1)
 
 
 def proxy_cloud_generate(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:

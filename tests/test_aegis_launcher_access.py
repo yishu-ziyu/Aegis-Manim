@@ -29,3 +29,8 @@ class LauncherAccessTest(unittest.TestCase):
                 handler._generation_body()
         with patch.dict(os.environ, {"AEGIS_ALLOW_TRIAL": "1", "MINIMAX_API_KEY": uuid4().hex}):
             self.assertEqual(handler._generation_body()["provider"], "trial-minimax-direct")
+
+    def test_public_mode_has_no_authorization_dialog(self):
+        self.assertNotIn("生成服务访问口令", web_app.make_index_html(public=True))
+        self.assertNotIn("生成服务访问口令", web_app.load_instant_svg_asset("", public=True)[0].decode())
+        self.assertEqual(web_app.make_index_html().count("...await window.aegisHeaders()"), 4)
