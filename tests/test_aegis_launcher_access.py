@@ -34,3 +34,14 @@ class LauncherAccessTest(unittest.TestCase):
         self.assertNotIn("生成服务访问口令", web_app.make_index_html(public=True))
         self.assertNotIn("生成服务访问口令", web_app.load_instant_svg_asset("", public=True)[0].decode())
         self.assertEqual(web_app.make_index_html().count("...await window.aegisHeaders()"), 4)
+
+    def test_proxy_uses_cloud_credentials_only_when_trial_enabled(self):
+        handler = web_app.AegisWebHandler.__new__(web_app.AegisWebHandler)
+        handler._read_json_body = lambda **_: {"provider": "trial-minimax-direct"}
+        with patch.dict(os.environ, {"AEGIS_ALLOW_TRIAL": "1", "MINIMAX_API_KEY": ""}):
+            self.assertEqual(handler._generation_body(cloud=True)["provider"], "trial-minimax-direct")
+            with self.assertRaises(ValueError):
+                handler._generation_body()
+        with patch.dict(os.environ, {"AEGIS_ALLOW_TRIAL": "0"}):
+            with self.assertRaises(ValueError):
+                handler._generation_body(cloud=True)

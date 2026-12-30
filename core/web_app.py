@@ -4512,10 +4512,11 @@ class AegisWebHandler(BaseHTTPRequestHandler):
             append_runtime_log("VIDEO_READ_ERROR", f"path={video_path} error={exc}")
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Video read failed."})
 
-    def _generation_body(self) -> dict[str, Any]:
+    def _generation_body(self, *, cloud: bool = False) -> dict[str, Any]:
         data = self._read_json_body(max_bytes=GENERATE_BODY_MAX_BYTES)
         provider = str(data.get("provider", DEFAULT_PROVIDER)).strip()
-        if provider in LOCAL_TRIAL_PLANS and provider not in build_local_trial_config():
+        if provider in LOCAL_TRIAL_PLANS and (os.getenv("AEGIS_ALLOW_TRIAL", "").strip() != "1" or
+                                              (not cloud and provider not in build_local_trial_config())):
             raise ValueError("当前未启用该试用服务。")
         return data
 
@@ -4746,7 +4747,7 @@ class AegisWebHandler(BaseHTTPRequestHandler):
 
         if AEGIS_CLOUD_GENERATE_URL:
             try:
-                payload = self._generation_body()
+                payload = self._generation_body(cloud=True)
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                 return
