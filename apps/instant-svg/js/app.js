@@ -383,12 +383,11 @@ Output ONLY the <svg>...</svg> code, nothing else.`;
   }
 
   async function callProxyAPI(prompt) {
-    const proxy = window.AEGIS_SVG_PROXY;
     const response = await fetchWithTimeout('/api/svg/generate', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        'X-Aegis-Token': proxy.token,
+        ...await window.aegisHeaders(),
       },
       body: JSON.stringify({ prompt, systemPrompt: SYSTEM_PROMPT }),
     });
@@ -412,6 +411,7 @@ Output ONLY the <svg>...</svg> code, nothing else.`;
       try {
         return await callProxyAPI(prompt);
       } catch (error) {
+        if (error.message === '已取消授权') throw error;
         if (!getActiveApiKey(settings)) {
           throw new Error(`${error.message}（也可在“API 设置”中手动填写 Key 直连）`);
         }

@@ -1376,7 +1376,7 @@ def generate_alignment_for_gateway(payload: dict[str, object]) -> tuple[int, dic
 
 def build_index_html() -> str:
     local_web_app.provider_presets_for_ui = public_provider_config
-    html = local_web_app.make_index_html()
+    html = local_web_app.make_index_html(public=os.getenv("AEGIS_CLOUD_REQUIRE_TOKEN") != "1")
     replacements = {
         "LOCAL · USER-KEY · RENDER": "VERCEL · FREE TRIAL · CODE",
         "用你的 Key + 自然语言问题，把抽象知识直接变成动态可视化视频。": (
@@ -1466,8 +1466,8 @@ def proxy_community_request(
 
 
 def instant_svg_asset(rel: str) -> tuple[bytes, str] | None:
-    """云端 /instant-svg 静态资产伺服（复用本地注入逻辑，含 AEGIS_SVG_PROXY token）。"""
-    return local_web_app.load_instant_svg_asset(rel)
+    """云端 /instant-svg 静态资产伺服（沿用云端生成服务的访问模式）。"""
+    return local_web_app.load_instant_svg_asset(rel, public=os.getenv("AEGIS_CLOUD_REQUIRE_TOKEN") != "1")
 
 
 def generate_svg_for_gateway(payload: dict[str, object]) -> tuple[int, dict[str, object]]:

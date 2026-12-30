@@ -151,24 +151,44 @@ INSTANT_SVG_CONTENT_TYPES = {
 }
 
 
-def load_instant_svg_asset(rel: str) -> tuple[bytes, str] | None:
-    """读取 Instant SVG 静态资产；index.html 注入 SVG 代理 token（本地/云端共用）。
+def access_script(local: bool, public: bool) -> str:
+    # Never serialize a server secret. A remote user supplies authorization for this page only.
+    if public:
+        return '<script>window.aegisHeaders = async () => ({});</script>'
+    if local:
+        return '<script>window.aegisHeaders = async () => ({"X-Aegis-Local":"1"});</script>'
+    return """<script>
+    window.aegisHeaders = (() => {
+      let value = "";
+      return async () => {
+        if (!window.isSecureContext) throw Error("请通过 HTTPS 访问后再授权。");
+        if (!value) {
+          const box = document.createElement("dialog");
+          box.innerHTML = '<form method="dialog"><label>生成服务访问口令 <input type="password" autocomplete="off" autofocus required></label><button value="ok">确认</button><button formnovalidate value="cancel">取消</button></form>';
+          document.body.append(box);
+          const done = new Promise(resolve => box.addEventListener("close", resolve, {once:true}));
+          box.showModal();
+          await done;
+          if (box.returnValue === "ok") value = box.querySelector("input").value.trim();
+          box.remove();
+          if (!value) throw Error("已取消授权");
+        }
+        return {"X-Aegis-Token": value};
+      };
+    })();
+    </script>"""
 
-    返回 (body, content_type)；路径逃逸或文件不存在返回 None。
-    """
+
+def load_instant_svg_asset(rel: str, *, local: bool = False, public: bool = False) -> tuple[bytes, str] | None:
+    """Serve the SVG client without embedding service credentials."""
     base_dir = (Path(__file__).resolve().parents[1] / "apps" / "instant-svg").resolve()
     target = (base_dir / (rel or "index.html")).resolve()
     if not str(target).startswith(str(base_dir)) or not target.is_file():
         return None
     content_type = INSTANT_SVG_CONTENT_TYPES.get(target.suffix.lower(), "application/octet-stream")
     if target.suffix.lower() == ".html":
-        # 服务端注入 SVG 代理 token：页面由此零配置走 /api/svg/generate（与主页面同一门禁模型）。
         body = target.read_text(encoding="utf-8")
-        inject = (
-            "<script>window.AEGIS_SVG_PROXY = {"
-            f"token: {json.dumps(aegis_generate_token())}"
-            "};</script>\n  </head>"
-        )
+        inject = access_script(local, public) + "<script>window.AEGIS_SVG_PROXY = true;</script></head>"
         body = body.replace("</head>", inject, 1)
         return body.encode("utf-8"), content_type
     return target.read_bytes(), content_type
@@ -638,6 +658,9 @@ def run_generate_job(job_id: str, payload: dict[str, Any]) -> None:
 
     # Resolve local trial plans (server-managed keys from env)
     trial_plan = LOCAL_TRIAL_PLANS.get(provider_id)
+    if trial_plan and provider_id not in build_local_trial_config():
+        fail_job(job_id, {"ok": False, "error": "Trial disabled."}, "当前未启用该试用服务。")
+        return
     if trial_plan:
         resolved_trial = None
         for attempt in trial_plan["attempts"]:
@@ -1067,7 +1090,7 @@ def run_generate_job(job_id: str, payload: dict[str, Any]) -> None:
             return
 
 
-def make_index_html() -> str:
+def make_index_html(*, local: bool = False, public: bool = False) -> str:
     provider_config = provider_presets_for_ui()
     local_trial = build_local_trial_config()
     if local_trial:
@@ -2550,7 +2573,6 @@ def make_index_html() -> str:
   <script>
     const PROVIDER_CONFIG = {provider_config_json};
     const PROVIDERS = PROVIDER_CONFIG.providers || {{}};
-    const AEGIS_GENERATE_TOKEN = {json.dumps(aegis_generate_token())};
     const REGION_LABELS = PROVIDER_CONFIG.regionLabels || {{}};
     const form = document.getElementById("generate-form");
     const submitBtn = document.getElementById("submitBtn");
@@ -2874,7 +2896,7 @@ def make_index_html() -> str:
         const imageData = await fileToDataUrl(file);
         const response = await fetch("/api/vision/analyze", {{
           method: "POST",
-          headers: {{ "Content-Type": "application/json", "X-Aegis-Token": AEGIS_GENERATE_TOKEN }},
+          headers: {{ "Content-Type": "application/json", ...await window.aegisHeaders() }},
           body: JSON.stringify({{
             imageData,
             mimeType: file.type,
@@ -3369,7 +3391,7 @@ def make_index_html() -> str:
       try {{
         renderResponse = await fetch("/api/render", {{
           method: "POST",
-          headers: {{ "Content-Type": "application/json", "X-Aegis-Token": AEGIS_GENERATE_TOKEN }},
+          headers: {{ "Content-Type": "application/json", ...await window.aegisHeaders() }},
           body: JSON.stringify({{ code, sceneName, renderMode: "auto" }})
         }});
         renderData = await renderResponse.json();
@@ -3834,7 +3856,7 @@ def make_index_html() -> str:
         }}
         const response = await fetch("/api/generate/start", {{
           method: "POST",
-          headers: {{ "Content-Type": "application/json", "X-Aegis-Token": AEGIS_GENERATE_TOKEN }},
+          headers: {{ "Content-Type": "application/json", ...await window.aegisHeaders() }},
           body: JSON.stringify(payload)
         }});
         const data = await response.json();
@@ -3889,7 +3911,7 @@ def make_index_html() -> str:
         }};
         const response = await fetch("/api/align", {{
           method: "POST",
-          headers: {{ "Content-Type": "application/json", "X-Aegis-Token": AEGIS_GENERATE_TOKEN }},
+          headers: {{ "Content-Type": "application/json", ...await window.aegisHeaders() }},
           body: JSON.stringify(payload)
         }});
         const data = await response.json();
@@ -4165,7 +4187,7 @@ def make_index_html() -> str:
             "await waitForJob(data.statusUrl, payload);",
             'applyGenerateResult(data, payload, data.requestId || "-");',
         )
-    return html
+    return html.replace("</head>", access_script(local, public) + "</head>", 1)
 
 
 def proxy_cloud_generate(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
@@ -4176,7 +4198,7 @@ def proxy_cloud_generate(payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
         }
     allowed_payload = {
         "prompt": str(payload.get("prompt", "")),
-        "provider": str(payload.get("provider", "trial-minimax-direct")),
+        "provider": str(payload.get("provider", DEFAULT_PROVIDER)),
         "sceneName": safe_scene_name(str(payload.get("sceneName", "GeneratedScene"))),
         "temperature": payload.get("temperature", 0.2),
         "noRender": bool(payload.get("noRender", False)),
@@ -4490,6 +4512,14 @@ class AegisWebHandler(BaseHTTPRequestHandler):
             append_runtime_log("VIDEO_READ_ERROR", f"path={video_path} error={exc}")
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"ok": False, "error": "Video read failed."})
 
+    def _generation_body(self, *, cloud: bool = False) -> dict[str, Any]:
+        data = self._read_json_body(max_bytes=GENERATE_BODY_MAX_BYTES)
+        provider = str(data.get("provider", DEFAULT_PROVIDER)).strip()
+        if provider in LOCAL_TRIAL_PLANS and (os.getenv("AEGIS_ALLOW_TRIAL", "").strip() != "1" or
+                                              (not cloud and provider not in build_local_trial_config())):
+            raise ValueError("当前未启用该试用服务。")
+        return data
+
     def _read_json_body(self, *, max_bytes: int | None = None) -> dict[str, Any]:
         # 默认兜底到生成上限：新路由漏传 max_bytes 时也不至于回到无限制读取。
         if max_bytes is None:
@@ -4513,7 +4543,18 @@ class AegisWebHandler(BaseHTTPRequestHandler):
             raise ValueError("请求体必须是 JSON 对象（{\"key\": value} 格式），不能是数组或字符串。")
         return payload
 
+    def _local_launch(self) -> bool:
+        return (getattr(self.server, "local_launch", False)
+                and self.client_address[0] == "127.0.0.1"
+                and self.headers.get("Host") in {
+                    f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"
+                })
+
     def _require_aegis_generate_token(self) -> bool:
+        if (self.command == "POST" and self._local_launch()
+                and self.headers.get("Origin") == "http://" + self.headers["Host"]
+                and self.headers.get("X-Aegis-Local") == "1"):
+            return True
         expected = aegis_generate_token()
         if not expected:
             self._send_json(
@@ -4538,12 +4579,12 @@ class AegisWebHandler(BaseHTTPRequestHandler):
         route = parsed.path
 
         if route == "/":
-            self._send_html(make_index_html())
+            self._send_html(make_index_html(local=self._local_launch()))
             return
 
         if route == "/instant-svg" or route.startswith("/instant-svg/"):
             rel = route[len("/instant-svg"):].lstrip("/")
-            asset = load_instant_svg_asset(rel)
+            asset = load_instant_svg_asset(rel, local=self._local_launch())
             if asset is None:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Not found."})
                 return
@@ -4706,7 +4747,7 @@ class AegisWebHandler(BaseHTTPRequestHandler):
 
         if AEGIS_CLOUD_GENERATE_URL:
             try:
-                payload = self._read_json_body(max_bytes=GENERATE_BODY_MAX_BYTES)
+                payload = self._generation_body(cloud=True)
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                 return
@@ -4716,7 +4757,7 @@ class AegisWebHandler(BaseHTTPRequestHandler):
 
         request_id = build_request_id()
         try:
-            payload = self._read_json_body(max_bytes=GENERATE_BODY_MAX_BYTES)
+            payload = self._generation_body()
         except ValueError as exc:
             append_bug_log(
                 request_id=request_id,
@@ -4785,7 +4826,7 @@ class AegisWebHandler(BaseHTTPRequestHandler):
             self._send_json(status, err)
             return
 
-        if provider.requires_api_key and not api_key:
+        if provider.requires_api_key and not api_key and provider_id not in build_local_trial_config():
             detail = f"Please paste your own {provider.name} API key in the form."
             append_bug_log(
                 request_id=request_id,
@@ -5023,7 +5064,7 @@ class AegisWebHandler(BaseHTTPRequestHandler):
 
     def _handle_generate_start(self) -> None:
         try:
-            payload = self._read_json_body(max_bytes=GENERATE_BODY_MAX_BYTES)
+            payload = self._generation_body()
         except ValueError as exc:
             request_id = build_request_id()
             append_bug_log(
@@ -5200,7 +5241,7 @@ class AegisWebHandler(BaseHTTPRequestHandler):
     def _handle_align(self) -> None:
         request_id = build_request_id()
         try:
-            payload = self._read_json_body(max_bytes=GENERATE_BODY_MAX_BYTES)
+            payload = self._generation_body()
         except ValueError as exc:
             status, err = json_error(
                 str(exc),
@@ -5309,6 +5350,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Aegis web server")
     parser.add_argument("--host", default="127.0.0.1", help="Bind host")
     parser.add_argument("--port", type=int, default=8000, help="Bind port")
+    parser.add_argument("--local-launch", action="store_true", help="Enable same-origin loopback use for this launch")
     return parser.parse_args()
 
 
@@ -5317,6 +5359,7 @@ def main() -> int:
     ensure_generated_dir()
     ensure_runtime_log_dir()
     server = ThreadingHTTPServer((args.host, args.port), AegisWebHandler)
+    server.local_launch = args.local_launch and server.server_address[0] == "127.0.0.1" and not aegis_generate_token()
     print(f"Aegis Web running at http://{args.host}:{args.port}")
     try:
         server.serve_forever()
